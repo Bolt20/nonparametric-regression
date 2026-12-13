@@ -1,0 +1,54 @@
+\documentclass[12pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath, amssymbol}
+
+\title{Rumus CV dan GCV untuk Linear Smoother}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section*{Linear smoother}
+
+Semua estimator pada \texttt{npreg} berbentuk
+\begin{equation}
+  \hat{\mathbf{y}} = \mathbf{S}\,\mathbf{y}, \qquad \mathbf{S} \in \mathbb{R}^{n \times n},
+\end{equation}
+dengan $\mathbf{S}$ matriks penghalus (\texttt{smoother\_matrix()}) di titik data.
+
+\section*{Leave-one-out cross-validation}
+
+Definisi: buang pengamatan ke-$i$, fit ulang, lalu prediksi $y_i$.
+\begin{equation}
+  \mathrm{CV} = \frac{1}{n} \sum_{i=1}^{n} \left( y_i - \hat{y}_i^{(-i)} \right)^2 .
+\end{equation}
+
+Untuk linear smoother, tidak perlu fit ulang $n$ kali:
+\begin{equation}
+  \mathrm{CV} = \frac{1}{n} \sum_{i=1}^{n}
+  \left( \frac{y_i - \hat{y}_i}{1 - S_{ii}} \right)^2 .
+\end{equation}
+
+\section*{Generalized cross-validation}
+
+GCV mengganti setiap $S_{ii}$ dengan rata-ratanya, $\operatorname{tr}(\mathbf{S})/n$:
+\begin{equation}
+  \mathrm{GCV}
+  = \frac{\dfrac{1}{n} \sum_{i=1}^{n} \left( y_i - \hat{y}_i \right)^2}
+         {\left( 1 - \dfrac{\operatorname{tr}(\mathbf{S})}{n} \right)^2}
+  = \frac{\mathrm{MSE}}{\left( 1 - \operatorname{tr}(\mathbf{S})/n \right)^2} .
+\end{equation}
+
+\section*{Keterangan simbol}
+
+\begin{tabular}{ll}
+  $y_i$ & pengamatan ke-$i$ \\
+  $\hat{y}_i$ & nilai fit ke-$i$ memakai semua data, $(\mathbf{S}\mathbf{y})_i$ \\
+  $\hat{y}_i^{(-i)}$ & nilai fit ke-$i$ tanpa pengamatan ke-$i$ \\
+  $S_{ii}$ & diagonal ke-$i$ dari $\mathbf{S}$ (\texttt{np.diag(S)}) \\
+  $\operatorname{tr}(\mathbf{S})$ & derajat kebebasan efektif (\texttt{np.trace(S)}) \\
+  $\mathrm{MSE}$ & \texttt{np.mean((y - S @ y) ** 2)} \\
+\end{tabular}
+
+\end{document}
