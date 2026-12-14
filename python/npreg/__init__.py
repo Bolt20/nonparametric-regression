@@ -1,6 +1,6 @@
 """npreg: from-scratch nonparametric regression estimators."""
 from .base import BaseSmoother
-from .regression_spline import RegressionSpline
 from .fourier import FourierSeries
+from .regression_spline import RegressionSpline
 
-__all__ = ["BaseSmoother", "RegressionSpline", "FourierSeries"]
+__all__ = ["BaseSmoother", "FourierSeries", "RegressionSpline"]
