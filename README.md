@@ -24,7 +24,7 @@ and want to estimate the regression function $m(x) = \mathbb{E}[Y \mid X = x]$ *
 | Local polynomial | $\hat m(x) = \hat\beta_0$, where $\hat\beta = \arg\min_\beta \sum_i \big(y_i - \sum_{j=0}^{p} \beta_j (x_i - x)^j\big)^2 K_h(x_i - x)$ | bandwidth $h$, degree $p$ | leave-one-out CV | `KernSmooth::locpoly` |
 | Regression spline | least squares on a truncated power or B-spline basis with knots $\xi_1 < \dots < \xi_K$ | number / position of knots | CV / GCV | `scipy` / `splines::bs` |
 | Smoothing spline | $\hat m = \arg\min_f \sum_i (y_i - f(x_i))^2 + \lambda \int f''(t)^2\, dt$ | penalty $\lambda$ | GCV | `scipy` / `smooth.spline` |
-| Fourier series | $\hat m(x) = \hat\beta_0 + \sum_{j=1}^{J} \big[\hat a_j \cos(2\pi j x) + \hat b_j \sin(2\pi j x)\big]$ on $[0, 1]$ | number of terms $J$ | CV / GCV | least squares (`lm`) |
+| Fourier series | $\hat m(x) = \hat\beta_0 + \hat\beta_1 x + \sum_{j=1}^{J} \big[\hat a_j \cos(j x) + \hat b_j \sin(j x)\big]$ on $[0, 2\pi]$ (cosine-only, sine-only, or both) | number of oscillations $J$ | CV / GCV | least squares (`lm`) |
 
 Smoothing parameters are selected with
 
@@ -41,6 +41,7 @@ where $\hat m_{-i}$ is fitted without observation $i$ and $S$ is the smoother ma
 ```
 nonparametric-regression/
 ├── python/npreg/      # Python package: one class per estimator
+├── python/tests/      # pytest suite (checks against scipy / numpy, CV, error handling)
 ├── R/                 # R6 classes: one file per estimator
 │   └── rmd/           # R Markdown walkthroughs that call the R classes
 ├── notebooks/         # Jupyter walkthroughs that call the Python package
@@ -52,20 +53,30 @@ nonparametric-regression/
 
 ## Design
 
-Every estimator is a class, in both languages, with the same interface: `fit(x, y)`, `predict(x_new)`, `smoother_matrix()` (the matrix $S$ with $\hat{\mathbf y} = S\mathbf y$), plus `cv()` and `gcv()`, which are computed from $S$ in a shared base class. The smoothing parameter is a constructor argument. Python classes are used from Jupyter notebooks, R classes from R Markdown (`.Rmd`) files; the notebooks hold the theory and plots, not the estimator code.
+Every estimator is a class, in both languages, with the same interface: `fit(x, y)`, `predict(x_new)`, `smoother_matrix()` (the matrix $S$ with $\hat{\mathbf y} = S\mathbf y$), plus `cv()`, `gcv()` and `predict_ci()`, which are computed from $S$ in a shared base class. Estimators that are least squares on a design matrix (regression spline, Fourier series) also share `summary()` (t tests per coefficient, F test, $R^2$). The smoothing parameter is a constructor argument. Python classes are used from Jupyter notebooks, R classes from R Markdown (`.Rmd`) files; the notebooks hold the theory and plots, not the estimator code.
 
 ## Roadmap
 
-- [ ] **1. Foundations:** repo structure, shared simulated test functions (e.g. sine, Doppler), Jupyter setup for Python and R Markdown setup for R
-- [ ] **2. Kernel & local polynomial:** Nadaraya–Watson, local linear, bandwidth selection by CV
-- [ ] **3. Splines & Fourier series:** regression spline, smoothing spline with GCV, Fourier series estimator
-- [ ] **4. Comparison:** simulation study of all methods (MSE, bias–variance trade-off) in one notebook
+- [ ] **1. Foundations:** repo structure, shared simulated test functions (e.g. sine, Doppler), Jupyter setup for Python and R Markdown setup for R. *Python side done (package, notebooks, tests, simulated spline and Fourier data); Doppler data and the R setup are pending.*
+- [ ] **2. Kernel & local polynomial:** Nadaraya–Watson, local linear, bandwidth selection by CV. *Not started.*
+- [ ] **3. Splines & Fourier series:** regression spline, smoothing spline with GCV, Fourier series estimator. *Python: regression spline (knot selection by GCV) and Fourier series (per-predictor `J` and basis) done, both with hypothesis tests (`summary()`) and confidence bands; smoothing spline and all R classes pending.*
+- [ ] **4. Comparison:** simulation study of all methods (MSE, bias–variance trade-off) in one notebook. *Not started.*
 
 ## Getting started
 
-> Setup instructions will be added in step 1.
+Python 3.10+ (the R side is not implemented yet):
 
-Planned requirements: Python 3.10+ with `numpy`, `scipy`, `matplotlib`, `statsmodels`, `jupyter`; R 4.x with `R6`, `rmarkdown` and `KernSmooth`.
+```bash
+python -m venv .venv
+.venv\Scripts\activate            # Windows. macOS / Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cd python && python -m pytest      # run the tests
+jupyter notebook                   # open notebooks/regression_spline.ipynb or notebooks/regression_fourier.ipynb
+```
+
+The notebooks add `../python` to `sys.path` themselves, so the package needs no install. `requirements.txt` lists `numpy`, `scipy`, `matplotlib`, `jupyter`, `pandas`, `ipympl` (for `%matplotlib widget`) and `pytest`. `statsmodels` will be added together with the kernel estimators, where it serves as the reference check.
+
+Planned for the R part: R 4.x with `R6`, `rmarkdown` and `KernSmooth`.
 
 ## References
 
