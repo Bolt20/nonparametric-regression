@@ -3,9 +3,8 @@ from itertools import combinations
 from math import comb
 
 import numpy as np
-from scipy import stats
 
-from .base import BaseSmoother
+from .base import BasisSmoother, _per_prediktor
 
 
 def _daftar_knot(knots):
@@ -18,26 +17,12 @@ def _daftar_knot(knots):
     return [np.asarray(knots, dtype = float)]
 
 
-def _per_prediktor(v, p, nama, minimum = 0):
-    """v skalar atau daftar p nilai -> daftar p bilangan bulat >= minimum."""
-    v = [v] * p if np.ndim(v) == 0 else list(v)
-    if len(v) != p:
-        raise ValueError(f"{nama} harus skalar atau berisi {p} nilai (satu per prediktor)")
-    if any(int(a) != a or a < minimum for a in v):
-        raise ValueError(f"{nama} harus bilangan bulat >= {minimum}")
-    return [int(a) for a in v]
-
-
-class RegressionSpline(BaseSmoother):
+class RegressionSpline(BasisSmoother):
     def __init__(self, knots, degree = 3):
         super().__init__()
         self.knots = _daftar_knot(knots)   # satu array knot per prediktor
         # degree: 1 linier, 2 kuadratik, 3 kubik; skalar atau satu per prediktor
         self.degrees = _per_prediktor(degree, len(self.knots), "degree", minimum = 1)
-        self.X = None
-        self.beta = None
-        self.Xp = None
-        self.rank = None
 
     def _basis(self, X):
         """Matriks desain n x q: kolom 1 (sekali saja), lalu tiap prediktor: x, ..., x^d, (x - knot)+^d."""
@@ -59,13 +44,15 @@ class RegressionSpline(BaseSmoother):
         return lab
 
     def fit(self, x, y):
-        self.x, self.y = self._check_xy(x,y)
-        self.X = self._basis(self.x)
+        self.x = None   # fit yang gagal tidak boleh meninggalkan model yang tampak sudah di-fit
+        x, y = self._check_xy(x, y)
+        self.X = self._basis(x)
         self.rank = int(np.linalg.matrix_rank(self.X))
-        if self.rank >= len(self.y):   # interpolasi: sigma2, df, CV, GCV tidak terdefinisi
-            raise ValueError(f"data terlalu sedikit: n={len(self.y)}, rank basis={self.rank}. Kurangi knot/derajat atau tambah data.")
+        if self.rank >= len(y):   # interpolasi: sigma2, df, CV, GCV tidak terdefinisi
+            raise ValueError(f"data terlalu sedikit: n={len(y)}, rank basis={self.rank}. Kurangi knot/derajat atau tambah data.")
         self.Xp = np.linalg.pinv(self.X)   # X+ = V diag(1/s) U^T, dipakai ulang oleh semua metode
-        self.beta = self.Xp @ self.y       # beta = X+ y
+        self.beta = self.Xp @ y            # beta = X+ y
+        self.x, self.y = x, y
         return self
 
     def smoother_matrix(self):
@@ -78,14 +65,20 @@ class RegressionSpline(BaseSmoother):
         return self._basis(x_new) @ self.beta
 
     def prediction_matrix(self, x_new):
+        self._check_fitted()
         return self._basis(x_new) @ self.Xp
 
     @classmethod
-    def select_knots(cls, x, y, n_knots, degree = 3, n_grid = 10, grid = None, max_sweep = 10, metode = "penuh"):
+    def select_knots(cls, x, y, n_knots, degree = 3, n_grid = 10, grid = None, max_sweep = 10, metode = "penuh", min_jarak = 0.05):
         """p = 1: semua kombinasi dicoba (optimum global).
         p > 1: prediktor dicari bergantian (yang lain ditahan) sampai GCV tidak turun (optimum lokal).
         metode: "penuh" (semua kombinasi per prediktor) atau "greedy" (tambah 1 knot terbaik per langkah,
-        jauh lebih cepat untuk n_grid besar, tapi GCV bisa sedikit lebih besar dari optimum)."""
+        jauh lebih cepat untuk n_grid besar, tapi GCV bisa sedikit lebih besar dari optimum).
+        min_jarak: jarak minimum antar knot sebagai fraksi rentang x (0 = tanpa batas)."""
+        if metode not in ("penuh", "greedy"):
+            raise ValueError("metode harus 'penuh' atau 'greedy'")
+        if not 0 <= min_jarak < 1:
+            raise ValueError("min_jarak adalah fraksi rentang x, harus 0 <= min_jarak < 1")
         X, y = cls._check_xy(x, y)
         n, p = X.shape
         nk = _per_prediktor(n_knots, p, "n_knots")
@@ -106,8 +99,10 @@ class RegressionSpline(BaseSmoother):
         grids = [g[(X[:, [j]] > g[None, :]).sum(axis = 0) > deg[j]] for j, g in enumerate(grids)]
         if any(len(g) < k for g, k in zip(grids, nk)):
             raise ValueError("kandidat knot (dengan > derajat data di kanannya) lebih sedikit dari n_knots: naikkan n_grid atau kurangi n_knots")
-        if metode not in ("penuh", "greedy"):
-            raise ValueError("metode harus 'penuh' atau 'greedy'")
+
+        jarak = [min_jarak * np.ptp(X[:, j]) - 1e-9 for j in range(p)]
+        # grids terurut naik, jadi indeks c terurut -> selisih berurutan = jarak antar knot
+        renggang = lambda j, c: len(c) < 2 or np.diff(grids[j][c]).min() >= jarak[j]
         # greedy: tiap langkah mencoba semua kandidat tersisa -> sekitar k * len(grid) fit
         kerja = sum(len(g) * k if metode == "greedy" else comb(len(g), k) for g, k in zip(grids, nk))
         if kerja > 2_000_000:
@@ -137,7 +132,7 @@ class RegressionSpline(BaseSmoother):
                     for _ in range(nk[j]):                       # tambah 1 knot terbaik per langkah, lalu dikunci
                         g_c, c_best = np.inf, None
                         for c in range(len(grids[j])):
-                            if c in pilih:
+                            if c in pilih or any(abs(grids[j][c] - grids[j][i]) < jarak[j] for i in pilih):
                                 continue
                             g = gcv(np.hstack([tetap, trunc[j][:, pilih + [c]]]))
                             if g < g_c:
@@ -148,75 +143,22 @@ class RegressionSpline(BaseSmoother):
                         best_j = g_c
                     if len(pilih) == nk[j]:
                         idx_j = sorted(pilih)
-                        g_now = gcv(np.hstack([tetap, trunc[j][:, idx[j]]]))   # jangan lebih buruk dari knot sekarang
-                        if g_now <= best_j:
-                            best_j, idx_j = g_now, list(idx[j])
+                        if renggang(j, idx[j]):   # jangan lebih buruk dari knot sekarang (jika memenuhi min_jarak)
+                            g_now = gcv(np.hstack([tetap, trunc[j][:, idx[j]]]))
+                            if g_now <= best_j:
+                                best_j, idx_j = g_now, list(idx[j])
                 else:
                     for c in combinations(range(len(grids[j])), nk[j]):
-                        g = gcv(np.hstack([tetap, trunc[j][:, list(c)]]))
+                        c = list(c)
+                        if not renggang(j, c):
+                            continue
+                        g = gcv(np.hstack([tetap, trunc[j][:, c]]))
                         if g < best_j:
-                            best_j, idx_j = g, list(c)
+                            best_j, idx_j = g, c
                 if idx_j is None:
-                    raise ValueError("tidak ada kombinasi knot yang valid: data terlalu sedikit untuk n_knots/degree ini")
+                    raise ValueError("tidak ada kombinasi knot yang valid: kecilkan min_jarak, naikkan n_grid, atau kurangi n_knots/degree")
                 idx[j], best_g = idx_j, best_j
             if g_awal - best_g <= 1e-12 * abs(best_g):
                 break
 
         return cls([g[i] for g, i in zip(grids, idx)], deg).fit(X, y)
-
-    def summary(self, alpha = 0.05):
-        self._check_fitted()
-        assert self.y is not None
-        assert self.X is not None and self.beta is not None
-        assert self.Xp is not None
-        n = len(self.y)
-        assert self.rank is not None
-        rank = self.rank
-        df_res = n - rank
-
-        yhat = self.X @ self.beta
-        sse = np.sum((self.y - yhat)**2)
-        ssr = np.sum((yhat - self.y.mean()) ** 2)
-        # data terlalu sedikit / fit sempurna: sigma2 tidak terdefinisi, uji t dan F tidak bisa dihitung
-        if rank < 2 or sse <= 1e-12 * (sse + ssr):
-            print(f"uji tidak bisa dihitung: n={n}, rank X={rank}, df galat={df_res}. Kurangi knot/derajat atau tambah data.")
-            return
-        sigma2 = sse/df_res
-
-        # uji t
-        se = np.sqrt(sigma2 * (self.Xp ** 2).sum(axis = 1))
-        ada = se > 0
-        t = np.where(ada, self.beta / np.where(ada, se, 1), 0.0)
-        p_t = np.where(ada, 2 * stats.t.sf(np.abs(t), df_res), 1.0)
-
-        # uji f
-        F = (ssr/(rank - 1))/(sse / df_res)
-        p_F = stats.f.sf(F, rank - 1, df_res)
-
-        r2 = ssr/(ssr+sse)
-
-        keputusan = lambda p: "Tolak H0 *" if p < alpha else "Gagal tolak H0"
-        fp = lambda p: "<0.0001" if p < 1e-4 else f"{p:.4f}"   # p-value yang sangat kecil
-        lab = self._labels()
-        header = ["beta", "nilai beta", "nilai t statistik", "p-value", "keputusan"]
-        rows = [[f"beta{j} ({lab[j]})", f"{self.beta[j]:.4f}", f"{t[j]:.4f}", fp(p_t[j]), keputusan(p_t[j])]
-                if ada[j] else [f"beta{j} ({lab[j]})", f"{self.beta[j]:.4f}", "-", "-", "tidak terestimasi"]
-                for j in range(len(self.beta))]
-        w = [max(len(r[c]) for r in [header] + rows) for c in range(5)]   # lebar tiap kolom
-        garis = "+" + "+".join("-" * (lebar + 2) for lebar in w) + "+"
-
-        def baris(r):   # nama dan keputusan rata kiri, angka rata kanan
-            sel = [r[0].ljust(w[0]), r[1].rjust(w[1]), r[2].rjust(w[2]),
-                   r[3].rjust(w[3]), r[4].ljust(w[4])]
-            return "| " + " | ".join(sel) + " |"
-
-        print(garis)
-        print(baris(header))
-        print(garis)
-        for r in rows:
-            print(baris(r))
-        print(garis)
-        print(f"nilai f statistik + p-value + keputusan = {F:.4f} | {fp(p_F)} | {keputusan(p_F)}")
-        print(f"r^2 = {r2:.4f}")
-        print(f"* signifikan pada alpha = {alpha}")
-        return {"beta": self.beta, "t": t, "p_t": p_t, "F": F, "p_F": p_F, "r2": r2}
