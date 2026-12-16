@@ -1,8 +1,10 @@
 """Tes npreg. Jalankan dari folder python/:  python -m pytest"""
 import numpy as np
-import pytest  # ty: ignore[import-not-found]
-from npreg import FourierSeries, RegressionSpline
+import pytest
+from npreg import FourierSeries, KernelRegression, RegressionSpline
+from npreg.kernel import _cek_kernel, epanechnikov, gaussian
 from scipy.interpolate import make_lsq_spline
+from statsmodels.nonparametric.kernel_regression import KernelReg
 
 CLASSES = [lambda: RegressionSpline([2.0, 4.0]), lambda: FourierSeries(2)]
 
@@ -137,3 +139,145 @@ def test_select_knots_argumen_buruk_dilaporkan_dulu(data):
 def test_knot_array_0d_diterima(data):
     x, y = data
     assert RegressionSpline(np.array(3.0)).fit(x, y).rank == 5
+
+
+# ---- kernel ----
+
+KERNELS = ["gaussian", "epanechnikov", "uniform", "triangular", "biweight", "triweight", "cosine"]
+
+
+def _nw(x0, x, y, h, k):
+    w = k((x0 - x) / h)
+    return np.sum(w * y) / np.sum(w)
+
+
+@pytest.mark.parametrize("nama", KERNELS)
+def test_kernel_terintegrasi_ke_satu(nama):
+    u = np.linspace(-8, 8, 160001)
+    assert np.isclose(np.trapezoid(_cek_kernel(nama)(u), u), 1, atol=1e-3)
+
+
+@pytest.mark.parametrize("nama", KERNELS)
+def test_kernel_cocok_rumus_nadaraya_watson(nama, data):
+    x, y = data
+    xb = np.array([1.0, 2.5, 4.0])
+    ref = [_nw(t, x, y, 0.8, _cek_kernel(nama)) for t in xb]
+    assert np.allclose(KernelRegression(0.8, nama).fit(x, y).predict(xb), ref)
+
+
+def test_kernel_cocok_dengan_statsmodels(data, data2):
+    x, y = data
+    m = KernelRegression(0.5).fit(x, y)
+    assert np.allclose(m.fitted(), KernelReg(y, x, "c", reg_type="lc", bw=[0.5]).fit(x)[0])
+    X, y = data2
+    m = KernelRegression([0.5, 0.7]).fit(X, y)
+    assert np.allclose(m.fitted(), KernelReg(y, X, "cc", reg_type="lc", bw=[0.5, 0.7]).fit(X)[0])
+
+
+def test_kernel_berbeda_per_prediktor(data2):
+    X, y = data2
+    h = [0.6, 0.9]
+    m = KernelRegression(h, ["gaussian", "epanechnikov"]).fit(X, y)
+    ref = []
+    for t in X[:4]:
+        w = gaussian((t[0] - X[:, 0]) / h[0]) * epanechnikov((t[1] - X[:, 1]) / h[1])
+        ref.append(np.sum(w * y) / np.sum(w))
+    assert np.allclose(m.predict(X[:4]), ref)
+
+
+@pytest.mark.parametrize("nama", KERNELS)
+def test_kernel_baris_smoother_berjumlah_satu(nama, data):
+    x, y = data
+    S = KernelRegression(0.5, nama).fit(x, y).smoother_matrix()
+    assert S.shape == (len(x), len(x)) and np.allclose(S.sum(axis=1), 1)
+
+
+def test_kernel_cv_pintasan_sama_dengan_leave_one_out(data):
+    x, y = data
+    m = KernelRegression(0.4).fit(x, y)
+    loo = [(y[i] - KernelRegression(0.4).fit(np.delete(x, i), np.delete(y, i)).predict(x[[i]])[0]) ** 2
+           for i in range(len(x))]
+    assert np.isclose(m.cv(), np.mean(loo))
+
+
+def test_kernel_argumen_buruk(data):
+    x, y = data
+    with pytest.raises(ValueError, match="kernel harus"):
+        KernelRegression(0.5, "abc").fit(x, y)
+    for h in (0, -1):
+        with pytest.raises(ValueError, match="h harus > 0"):
+            KernelRegression(h).fit(x, y)
+    with pytest.raises(ValueError, match="satu per prediktor"):
+        KernelRegression([0.5, 0.5]).fit(x, y)
+    with pytest.raises(ValueError, match="kolom"):
+        KernelRegression(0.5).fit(x, y).predict(np.ones((3, 2)))
+
+
+def test_kernel_titik_di_luar_jangkauan_kernel_terbatas(data):
+    x, y = data
+    m = KernelRegression(0.3, "epanechnikov").fit(x, y)
+    with pytest.raises(ValueError, match="jangkauan kernel"):
+        m.predict(np.array([1.0, 2.0, 100.0]))
+    assert np.isfinite(KernelRegression(0.3, "gaussian").fit(x, y).predict(np.array([8.0]))).all()   # jauh dari data, tapi exp(-22) belum underflow
+
+
+def test_kernel_fit_gagal_lalu_belum_fit(data):
+    x, y = data
+    m = KernelRegression(0.5).fit(x, y)
+    with pytest.raises(ValueError):
+        m.fit(x, y[:-1])
+    for panggil in (lambda: m.predict(x), lambda: m.prediction_matrix(x), m.gcv):
+        with pytest.raises(RuntimeError, match="fit"):
+            panggil()
+
+
+def test_kernel_rule_of_thumb(data):
+    x, _ = data
+    sd, iqr = np.std(x, ddof=1), np.subtract(*np.percentile(x, [75, 25])) / 1.34
+    assert np.allclose(KernelRegression.rule_of_thumb(x), 0.9 * min(sd, iqr) * len(x) ** -0.2)
+    ties = np.r_[np.zeros(20), 1.0, 2.0]   # IQR = 0: h tidak boleh jadi 0
+    assert np.allclose(KernelRegression.rule_of_thumb(ties), 0.9 * np.std(ties, ddof=1) * len(ties) ** -0.2)
+
+
+def test_select_h_memilih_gcv_terkecil(data):
+    x, y = data
+    grid = [0.05, 0.2, 0.5, 1.0, 3.0]
+    m = KernelRegression.select_h(x, y, grid)
+    assert m.h in grid
+    assert np.isclose(m.gcv(), min(KernelRegression(h).fit(x, y).gcv() for h in grid))
+
+
+def test_select_h_bawaan_dan_grid_kosong(data):
+    x, y = data
+    m = KernelRegression.select_h(x, y)
+    assert m.hs.shape == (1,) and np.isfinite(m.gcv())
+    with pytest.raises(ValueError, match="minimal satu nilai"):
+        KernelRegression.select_h(x, y, [])
+
+
+def test_select_h_dengan_pasangan_h_per_prediktor(data2):
+    X, y = data2
+    kernel = ["gaussian", "epanechnikov"]
+    grid = [[0.3, 0.3], [0.3, 1.0], [1.0, 0.3], [1.0, 1.0]]
+    m = KernelRegression.select_h(X, y, grid, kernel)
+    assert m.hs.tolist() in grid and m.kernel == kernel
+    assert np.isclose(m.gcv(), min(KernelRegression(h, kernel).fit(X, y).gcv() for h in grid))
+
+
+def test_kernel_predict_ci(data, data2):
+    x, y = data
+    m = KernelRegression(0.5).fit(x, y)
+    xb = np.linspace(0.5, 5.5, 20)
+    fit, lo, hi = m.predict_ci(xb)
+    assert np.allclose(fit, m.predict(xb)) and np.all(lo < fit) and np.all(fit < hi)
+    _, lo90, hi90 = m.predict_ci(xb, alpha = 0.10)
+    assert np.all(hi90 - lo90 < hi - lo)   # alpha lebih besar: pita lebih sempit
+    X, y = data2
+    fit, lo, hi = KernelRegression([0.5, 0.7], ["gaussian", "epanechnikov"]).fit(X, y).predict_ci(X[:10])
+    assert fit.shape == lo.shape == hi.shape == (10,) and np.all(lo < fit) and np.all(fit < hi)
+
+
+def test_kernel_rule_of_thumb_prediktor_konstan(data2):
+    X, _ = data2
+    with pytest.raises(ValueError, match="konstan"):
+        KernelRegression.rule_of_thumb(np.column_stack([X[:, 0], np.ones(len(X))]))
