@@ -20,7 +20,7 @@ and want to estimate the regression function $m(x) = \mathbb{E}[Y \mid X = x]$ *
 
 | Method | Estimator | Smoothing parameter | Chosen by | Reference check |
 |---|---|---|---|---|
-| Kernel (Nadaraya–Watson) | $\hat m(x) = \dfrac{\sum_i K_h(x - x_i)\, y_i}{\sum_i K_h(x - x_i)}$ | bandwidth $h$ | leave-one-out CV | `statsmodels` / `np` (R) |
+| Kernel (Nadaraya–Watson) | $\hat m(x) = \dfrac{\sum_i K_h(x - x_i)\, y_i}{\sum_i K_h(x - x_i)}$ | bandwidth $h$ | CV / GCV | `statsmodels` / `np` (R) |
 | Local polynomial | $\hat m(x) = \hat\beta_0$, where $\hat\beta = \arg\min_\beta \sum_i \big(y_i - \sum_{j=0}^{p} \beta_j (x_i - x)^j\big)^2 K_h(x_i - x)$ | bandwidth $h$, degree $p$ | leave-one-out CV | `KernSmooth::locpoly` |
 | Regression spline | least squares on a truncated power or B-spline basis with knots $\xi_1 < \dots < \xi_K$ | number / position of knots | CV / GCV | `scipy` / `splines::bs` |
 | Smoothing spline | $\hat m = \arg\min_f \sum_i (y_i - f(x_i))^2 + \lambda \int f''(t)^2\, dt$ | penalty $\lambda$ | GCV | `scipy` / `smooth.spline` |
@@ -41,7 +41,7 @@ where $\hat m_{-i}$ is fitted without observation $i$ and $S$ is the smoother ma
 ```
 nonparametric-regression/
 ├── python/npreg/      # Python package: one class per estimator
-├── python/tests/      # pytest suite (checks against scipy / numpy, CV, error handling)
+├── python/tests/      # pytest suite (checks against scipy / statsmodels / numpy, CV, error handling)
 ├── R/                 # R6 classes: one file per estimator
 │   └── rmd/           # R Markdown walkthroughs that call the R classes
 ├── notebooks/         # Jupyter walkthroughs that call the Python package
@@ -57,8 +57,8 @@ Every estimator is a class, in both languages, with the same interface: `fit(x, 
 
 ## Roadmap
 
-- [ ] **1. Foundations:** repo structure, shared simulated test functions (e.g. sine, Doppler), Jupyter setup for Python and R Markdown setup for R. *Python side done (package, notebooks, tests, simulated spline and Fourier data); Doppler data and the R setup are pending.*
-- [ ] **2. Kernel & local polynomial:** Nadaraya–Watson, local linear, bandwidth selection by CV. *Not started.*
+- [ ] **1. Foundations:** repo structure, shared simulated test functions (e.g. sine, Doppler), Jupyter setup for Python and R Markdown setup for R. *Python side done (package, notebooks, tests, simulated spline, Fourier and kernel data); Doppler data and the R setup are pending.*
+- [ ] **2. Kernel & local polynomial:** Nadaraya–Watson, local linear, bandwidth selection by CV. *Python: Nadaraya–Watson done (seven kernels, a separate kernel and bandwidth per predictor, bandwidth selection by GCV, confidence bands); local linear and all R classes pending.*
 - [ ] **3. Splines & Fourier series:** regression spline, smoothing spline with GCV, Fourier series estimator. *Python: regression spline (knot selection by GCV) and Fourier series (per-predictor `J` and basis) done, both with hypothesis tests (`summary()`) and confidence bands; smoothing spline and all R classes pending.*
 - [ ] **4. Comparison:** simulation study of all methods (MSE, bias–variance trade-off) in one notebook. *Not started.*
 
@@ -71,10 +71,10 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows. macOS / Linux: source .venv/bin/activate
 pip install -r requirements.txt
 cd python && python -m pytest      # run the tests
-jupyter notebook                   # open notebooks/regression_spline.ipynb or notebooks/regression_fourier.ipynb
+jupyter notebook                   # open notebooks/regression_spline.ipynb, regression_fourier.ipynb or regression_kernel.ipynb
 ```
 
-The notebooks add `../python` to `sys.path` themselves, so the package needs no install. `requirements.txt` lists `numpy`, `scipy`, `matplotlib`, `jupyter`, `pandas`, `ipympl` (for `%matplotlib widget`) and `pytest`. `statsmodels` will be added together with the kernel estimators, where it serves as the reference check.
+The notebooks add `../python` to `sys.path` themselves, so the package needs no install. `requirements.txt` lists `numpy`, `scipy`, `matplotlib`, `jupyter`, `pandas`, `ipympl` (for `%matplotlib widget`), `pytest` and `statsmodels` (the reference check for the kernel estimators).
 
 Planned for the R part: R 4.x with `R6`, `rmarkdown` and `KernSmooth`.
 
